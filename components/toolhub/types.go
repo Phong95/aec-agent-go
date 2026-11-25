@@ -440,6 +440,11 @@ type Context struct {
 	// agent's LoopConfig.MaxImagesPerMessage. 0 means kernel.MaxImagesPerMessage; read it
 	// with ImageLimit.
 	MaxImages int
+	// Client (A-233) is the client the turn comes from (agent.WithChatClient). Tools that
+	// show the user something (preview, service) say "next to the chat" and cite
+	// service:// links only when it has a preview panel (kernel.HasPreviewPanel); ""
+	// means unknown, a panel.
+	Client kernel.ClientSurface
 	// Emit publishes an event. ToolHub.Authorize replaces a nil Emit with a no-op, so
 	// a handler may always call it.
 	Emit func(eventType string, payload any)

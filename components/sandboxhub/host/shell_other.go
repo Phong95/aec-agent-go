@@ -13,3 +13,7 @@ import (
 func shellCommand(ctx context.Context, argv []string) *exec.Cmd {
 	return exec.CommandContext(ctx, "/bin/sh", "-c", strings.Join(argv, " ")) //nolint:gosec // G204: the shell is the point of this mode; the sandbox's approval policy gates it
 }
+
+// Shell (A-234) is the shell shellCommand runs commands in, for a runner's hello: "sh"
+// (/bin/sh). (core/ts: hostShell.)
+func Shell() string { return "sh" }

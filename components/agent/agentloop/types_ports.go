@@ -289,6 +289,10 @@ type Deps struct {
 	// Update (A-127): JobDeliveryOptions - that chat, and the home chats of the agent's
 	// channels (where a job made outside a chat app reports).
 	JobDeliveryOptions func(sessionID string) job.DeliveryOptions
+	// Client (A-233) returns the client of the turn running in the session
+	// (agent.WithChatClient), handed to tools as toolhub.Context.Client. Resolved on every
+	// tool batch. Nil means unknown.
+	Client func(sessionID string) kernel.ClientSurface
 	// Channels (A-219) is the channel tool's port, handed to tools as
 	// toolhub.Context.Channels. Nil means none.
 	Channels channel.ToolPort

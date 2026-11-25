@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Phong95/aec-agent-go/components/sandboxhub"
@@ -24,6 +25,48 @@ var (
 	emDash = string(rune(0x2014)) // U+2014 EM DASH
 	midDot = string(rune(0x00b7)) // U+00B7 MIDDLE DOT
 )
+
+// onUsersComputer (A-233) reports whether the view is the user's own computer (a runner,
+// A-153) rather than the agent's sandbox. Then its services listen on that computer,
+// where the user can open them.
+func onUsersComputer(env sandboxhub.View) bool {
+	t := env.Traits()
+	return t.Kind == sandboxhub.KindRemote && !t.Isolated
+}
+
+// localURL (A-233) is the URL of a page of a server on the user's computer (a runner's
+// service).
+func localURL(port int, page string) string {
+	return "http://127.0.0.1:" + strconv.Itoa(port) + "/" + strings.TrimLeft(page, "/")
+}
+
+// serviceShownText (A-233) is the rest of "<name> is running on port N": where the user
+// sees it. Next to the chat for a client with a preview panel (also on the user's
+// computer, for a runner); else the local URL to give (a runner), or that the user cannot
+// open it as it is.
+func serviceShownText(env sandboxhub.View, port int, client kernel.ClientSurface) string {
+	local := onUsersComputer(env)
+	if kernel.HasPreviewPanel(client) {
+		if local {
+			return " on the user's computer " + emDash + " the user sees it live next to the chat, and at " + localURL(port, "") + "."
+		}
+		return " " + emDash + " the user sees it live next to the chat."
+	}
+	if local {
+		return " on the user's computer: give the user " + localURL(port, "") + " to open it (their app has no preview panel)."
+	}
+	return " in your sandbox. The user's app has no preview panel and cannot reach that port: tell them it is running, " +
+		"or make a public URL with preview (service, public: true) when they want to open it."
+}
+
+// linkNoteFor (A-233) is toolhub.CiteLinkNote(link) for a client that opens such links (a
+// preview panel), else "".
+func linkNoteFor(link kernel.ToolResultLink, client kernel.ClientSurface) string {
+	if kernel.HasPreviewPanel(client) {
+		return toolhub.CiteLinkNote(link)
+	}
+	return ""
+}
 
 const (
 	// appsDir is the folder of the agent's workspace that holds apps, one per sub-folder.

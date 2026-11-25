@@ -54,6 +54,8 @@ func RunnerHelloFor(view *RunnerFolders) RunnerHello {
 		Folders:  folders,
 		Limits:   &limits,
 		Features: RunnerFeaturesFor(view),
+		// A-234: the shell commands run in on this machine, when known.
+		Shell: view.Shell(),
 	}
 	if len(folders) > 0 {
 		hello.FolderName = folders[0].Name

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/Phong95/aec-agent-go/internal/jsonx"
@@ -106,6 +107,8 @@ func ParseRunnerHello(data []byte) (RunnerHello, error) {
 		m.Limits = &l
 	}
 	m.Features = parseRunnerFeatures(m.Features)
+	// A-234: the shell commands run in, when the runner says.
+	m.Shell = runnerDisplayText(m.Shell, RunnerMaxShell)
 	if m.Protocol >= 2 {
 		folders, err := parseRunnerFolders(m.Folders, m.Folders != nil)
 		if err != nil {
@@ -154,10 +157,29 @@ func parseRunnerFolders(folders []RunnerFolder, present bool) ([]RunnerFolder, e
 				fmt.Sprintf("The runner's folder name %q is not a plain, unique folder name", f.Name),
 				kernel.SandboxCodeInvalidArgument, "")
 		}
+		// A-234: where it is on the user's computer, when the runner says (a bad path is dropped).
+		f.HostPath = runnerDisplayText(f.HostPath, RunnerMaxHostPath)
 		out = append(out, f)
 		names = append(names, f.Name)
 	}
 	return out, nil
+}
+
+// runnerDisplayText (A-234) is an optional display text of the runner (hello.shell, a
+// folder's hostPath): trimmed, kept only when it is non-empty, at most max characters
+// (UTF-16 code units, as core/ts counts them) and without control characters. "" otherwise
+// - a bad value is dropped, the hello still holds.
+func runnerDisplayText(value string, maxLen int) string {
+	text := strings.TrimSpace(value)
+	if text == "" || len(utf16.Encode([]rune(text))) > maxLen {
+		return ""
+	}
+	for _, r := range text {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return text
 }
 
 func truncateRunes(s string, n int) string {

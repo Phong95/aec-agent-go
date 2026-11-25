@@ -35,3 +35,17 @@ func shellCommand(ctx context.Context, argv []string) *exec.Cmd {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: program + ` /d /s /c "` + strings.Join(argv, " ") + `"`}
 	return cmd
 }
+
+// Shell (A-234) is the shell shellCommand runs commands in, for a runner's hello: the
+// file name of ComSpec in lower case, "cmd.exe" when it is not set. (core/ts: hostShell.)
+func Shell() string {
+	comspec := os.Getenv("ComSpec")
+	if comspec == "" {
+		return "cmd.exe"
+	}
+	name := comspec[strings.LastIndexAny(comspec, `\/`)+1:]
+	if name == "" {
+		return "cmd.exe"
+	}
+	return strings.ToLower(name)
+}

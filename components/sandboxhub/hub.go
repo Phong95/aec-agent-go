@@ -406,6 +406,7 @@ func (h *SandboxHub) RunnerInfo(agentID, sessionID string) (RunnerInfo, bool) {
 		FolderName:  hello.FolderName,
 		Folders:     folders,
 		OS:          string(hello.OS),
+		Shell:       hello.Shell,
 		Connected:   e.sb.Connected(),
 		ConnectedAt: e.connectedAt,
 	}

@@ -93,6 +93,8 @@ type RunnerFolderOpener func(ctx context.Context, folder string) (view View, key
 // RunnerFolderSpec (A-159) is one folder the user chose for a runner.
 type RunnerFolderSpec struct {
 	// Path is the absolute folder path on this machine. Never sent to the server.
+	// Update (A-234): sent as the folder's HostPath, for the model to name (never used by
+	// the server to find files).
 	Path string
 	// DenyExec refuses commands in this folder. The zero value allows them.
 	DenyExec bool
@@ -120,7 +122,21 @@ type RunnerFolders struct {
 	nextListener int
 	// stopping (A-160) counts the removed folders whose services are still being stopped.
 	stopping sync.WaitGroup
+	// shell (A-234) is the shell commands run in on this machine (RunnerHelloFor sends
+	// it); "" = unknown. host.OpenRunnerFolders sets it (host.Shell).
+	shell string
 }
+
+// RunnerFoldersOption (A-234) configures NewRunnerFolders.
+type RunnerFoldersOption func(*RunnerFolders)
+
+// WithRunnerShell (A-234) names the shell commands run in on this machine, for the hello.
+func WithRunnerShell(shell string) RunnerFoldersOption {
+	return func(f *RunnerFolders) { f.shell = shell }
+}
+
+// Shell (A-234) is the shell commands run in on this machine; "" = unknown.
+func (f *RunnerFolders) Shell() string { return f.shell }
 
 var (
 	_ View         = (*RunnerFolders)(nil)
@@ -129,13 +145,21 @@ var (
 )
 
 // NewRunnerFolders returns an empty set that opens folders with open.
-func NewRunnerFolders(open RunnerFolderOpener) *RunnerFolders {
-	return &RunnerFolders{open: open, listeners: map[int]func([]RunnerFolder){}}
+// A-234: opts may name the machine's shell (WithRunnerShell).
+func NewRunnerFolders(open RunnerFolderOpener, opts ...RunnerFoldersOption) *RunnerFolders {
+	f := &RunnerFolders{open: open, listeners: map[int]func([]RunnerFolder){}}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(f)
+		}
+	}
+	return f
 }
 
 func rootOf(name string) string { return WorkspaceRoot + "/" + name }
 
 // Folders are the folders as the server sees them, the working one first.
+// A-234: with each one's path on this machine (HostPath).
 func (f *RunnerFolders) Folders() []RunnerFolder {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -145,7 +169,7 @@ func (f *RunnerFolders) Folders() []RunnerFolder {
 func (f *RunnerFolders) foldersLocked() []RunnerFolder {
 	out := make([]RunnerFolder, len(f.entries))
 	for i, e := range f.entries {
-		out[i] = RunnerFolder{Name: e.name, AllowExec: e.allowExec}
+		out[i] = RunnerFolder{Name: e.name, AllowExec: e.allowExec, HostPath: e.path}
 	}
 	return out
 }
@@ -276,7 +300,7 @@ func (f *RunnerFolders) Add(ctx context.Context, spec RunnerFolderSpec) (RunnerF
 	folders, listeners := f.changedLocked()
 	f.mu.Unlock()
 	notifyFolders(listeners, folders)
-	return RunnerFolder{Name: entry.name, AllowExec: entry.allowExec}, nil
+	return RunnerFolder{Name: entry.name, AllowExec: entry.allowExec, HostPath: entry.path}, nil
 }
 
 // Remove removes a folder by name and reports whether it was there. The last one

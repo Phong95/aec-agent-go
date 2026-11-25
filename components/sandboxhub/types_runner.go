@@ -40,6 +40,9 @@ import (
 // sender keeps at most RunnerStreamWindow frames unanswered (flow control). "end"
 // finishes the channel ("connect": closes the connection), "cancel" (server) aborts it,
 // and an "error" from the runner fails it.
+// Update (A-234): the hello may say which shell runs commands (hello.shell) and where each
+// folder is on the user's computer (folders[].hostPath), so the model writes commands for
+// that machine and can name its real paths. Both are optional: absent = unknown.
 // ---------------------------------------------------------------------------
 
 // RunnerProtocolVersion is bumped when a message changes incompatibly; the server
@@ -52,6 +55,14 @@ var RunnerProtocolVersions = []int{1, 2}
 
 // RunnerMaxFolders (A-159) is how many folders one runner may offer.
 const RunnerMaxFolders = 20
+
+// RunnerMaxHostPath (A-234) is the longest RunnerFolder.HostPath a server keeps (a
+// longer one is dropped), in characters.
+const RunnerMaxHostPath = 1024
+
+// RunnerMaxShell (A-234) is the longest RunnerHello.Shell a server keeps (a longer one
+// is dropped), in characters.
+const RunnerMaxShell = 64
 
 // RunnerFolder (A-159) is one folder a runner offers, at /workspace/<Name>; the event
 // payload type, so RunnerInfo carries it as it is.
@@ -143,6 +154,10 @@ type RunnerHello struct {
 	// Features (A-160) are the optional operations it serves. Absent = none (an older
 	// runner).
 	Features []RunnerFeature `json:"features,omitempty"`
+	// Shell (A-234) is the shell commands run in on the user's computer ("cmd.exe" on
+	// Windows, "sh" elsewhere - the shell a host sandbox's shell exec uses). "" = unknown
+	// (an older runner).
+	Shell string `json:"shell,omitempty"`
 }
 
 // RunnerMessage is one runner message after the hello; Type says which fields are set:

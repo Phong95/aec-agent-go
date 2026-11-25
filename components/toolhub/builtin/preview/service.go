@@ -237,7 +237,7 @@ func (t *ServiceTool) Execute(ctx context.Context, args kernel.Arguments, tc too
 				port := int(math.Floor(p))
 				spec.Port = &port
 			}
-			return startService(ctx, svc, label, spec)
+			return startService(ctx, env, svc, label, spec, tc.Client)
 		case "stop":
 			return stopService(ctx, svc, label, name)
 		case "list":
@@ -253,7 +253,8 @@ func (t *ServiceTool) Execute(ctx context.Context, args kernel.Arguments, tc too
 }
 
 // startService starts the service and waits (up to 30 s) until it listens or exits.
-func startService(ctx context.Context, svc sandboxhub.ServicesView, label string, spec sandboxhub.ServiceSpec) (toolhub.Output, error) {
+// A-233: env and client decide where the result says the user sees it.
+func startService(ctx context.Context, env sandboxhub.View, svc sandboxhub.ServicesView, label string, spec sandboxhub.ServiceSpec, client kernel.ClientSurface) (toolhub.Output, error) {
 	name := spec.Name
 	info, err := svc.StartService(ctx, spec)
 	if err != nil {
@@ -281,13 +282,15 @@ func startService(ctx context.Context, svc sandboxhub.ServicesView, label string
 			". Its output:\n"+logTail(ctx, svc, name), false, serviceMeta(name, info)), nil
 	}
 	link := serviceLink(name)
+	// A-233: where the user sees it depends on the client and on where it runs.
+	note := linkNoteFor(*link, client)
 	var content string
 	if info.Status == sandboxhub.ServiceListening {
-		content = name + " is running on port " + strconv.Itoa(info.Port) + " " + emDash + " the user sees it live next to the chat." + toolhub.CiteLinkNote(*link)
+		content = name + " is running on port " + strconv.Itoa(info.Port) + serviceShownText(env, info.Port, client) + note
 	} else {
 		content = name + " started but is not listening on port " + strconv.Itoa(info.Port) + " yet (still starting after " +
 			strconv.Itoa(int(startWait/time.Second)) + " s). Check it with action list or logs. Its output so far:\n" +
-			logTail(ctx, svc, name) + toolhub.CiteLinkNote(*link)
+			logTail(ctx, svc, name) + note
 	}
 	out := toolkit.Result(content, serviceMeta(name, info))
 	out.Link = link
@@ -389,17 +392,20 @@ func startAppTool(ctx context.Context, env sandboxhub.View, app, label string, t
 	case SetupSkipped:
 		ran = " Setup was skipped (its inputs did not change)."
 	}
+	// A-233: where the user sees it depends on the client and on where it runs.
+	note := linkNoteFor(started.Link, tc.Client)
+	shownText := serviceShownText(env, svc.Port, tc.Client)
 	var content string
 	switch {
 	case started.AlreadyRunning:
-		content = started.Name + " is already running on port " + port + " " + emDash + " the user sees it live next to the chat." + toolhub.CiteLinkNote(started.Link)
+		content = started.Name + " is already running on port " + port + shownText + note
 	case svc.Status == sandboxhub.ServiceListening:
-		content = started.Name + " is running on port " + port + " " + emDash + " the user sees it live next to the chat." + ran + toolhub.CiteLinkNote(started.Link)
+		content = started.Name + " is running on port " + port + shownText + ran + note
 	default:
 		views, _ := sandboxhub.AsServicesView(env)
 		content = started.Name + " started but is not listening on port " + port + " yet (still starting after " +
 			strconv.Itoa(int(startWait/time.Second)) + " s)." + ran + " Check it with action list or logs. Its output so far:\n" +
-			logTail(ctx, views, svc.Name) + toolhub.CiteLinkNote(started.Link)
+			logTail(ctx, views, svc.Name) + note
 	}
 	meta := ordered.NewObject()
 	meta.Set("app", app)

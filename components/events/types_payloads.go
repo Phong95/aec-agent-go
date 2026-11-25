@@ -198,6 +198,8 @@ type RunnerInfo struct {
 	// protocol 1 runner).
 	Folders []RunnerFolder `json:"folders"`
 	OS      string         `json:"os"`
+	// Shell (A-234) is the shell commands run in on the user's computer; "" = unknown.
+	Shell string `json:"shell,omitempty"`
 	// AllowExec (A-159) is true when any folder allows commands.
 	AllowExec bool `json:"allowExec"`
 	// Features (A-160) are the optional operations the runner serves ("fs.stream",
@@ -218,6 +220,10 @@ type RunnerFolder struct {
 	Name string `json:"name"`
 	// AllowExec false = the user turned commands off for this folder.
 	AllowExec bool `json:"allowExec"`
+	// HostPath (A-234) is where the folder is on the user's computer (e.g.
+	// "D:\Github\app"), for the model to name; never used to find files. "" = the runner
+	// did not say.
+	HostPath string `json:"hostPath,omitempty"`
 }
 
 // SandboxRunnerChangedPayload is the payload of the SandboxRunnerChanged kind (A-153):

@@ -44,8 +44,10 @@ func (*TerminalTool) Version() string { return "1.0.0" }
 func (t *TerminalTool) Definition() toolhub.Definition {
 	return toolhub.Definition{
 		Name: "terminal",
-		Description: "Run a shell command in your sandbox (Linux) and get its exit code and output " + emDash + " e.g. build, test, git, " +
-			"file conversions. Starts in your working directory. No network unless the sandbox allows it. " +
+		// A-233: a runner session runs it on the user's computer, which <workspace_folders> describes.
+		Description: "Run a shell command in your workspace and get its exit code and output " + emDash + " e.g. build, test, git, " +
+			"file conversions. It runs in your sandbox (Linux), or on the user's own computer when <workspace_folders> " +
+			"says so: then use that computer's shell and syntax. Starts in your working directory. No network unless the sandbox allows it. " +
 			"Default timeout " + seconds(t.opts.defaultTimeoutMs) + " s; long output is shortened to its start and end. " +
 			"Do not start interactive programs or servers that never exit.",
 		Parameters: toolhub.JSONSchema{

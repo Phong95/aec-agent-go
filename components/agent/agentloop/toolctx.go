@@ -53,6 +53,10 @@ func (l *Loop) buildToolContext(r *runState) toolhub.Context {
 	if l.deps.JobDeliveryOptions != nil {
 		tc.JobDeliveryOptions = l.deps.JobDeliveryOptions(r.session.ID)
 	}
+	// A-233: the client the turn comes from (where previews and links show).
+	if l.deps.Client != nil {
+		tc.Client = l.deps.Client(r.session.ID)
+	}
 	// A-219: for the channel tool. A-220: for the conversations tool.
 	if !nilcheck.IsNil(l.deps.Channels) {
 		tc.Channels = l.deps.Channels

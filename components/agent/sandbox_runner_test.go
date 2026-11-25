@@ -259,6 +259,9 @@ func TestSandboxManagerRunnerFoldersIndex(t *testing.T) {
 		"- /workspace/app (the working directory: relative paths and commands start here)",
 		"- /workspace/docs (commands are off)",
 		"Use the full path (/workspace/<folder>/...) for files in the other folders, and the terminal's cwd to run a command in one.",
+		// A-232: the user's computer, its shell and localhost.
+		winLine,
+		netLine,
 		"</workspace_folders>",
 	}, "\n")
 	if !ok || index != want {
@@ -276,8 +279,58 @@ func TestSandboxManagerRunnerFoldersIndex(t *testing.T) {
 	if _, err := hub.AttachRunner("agent-1", "s2", flat); err != nil {
 		t.Fatal(err)
 	}
-	if index, _ := m.RunnerFoldersIndex("s2"); index != "<workspace_folders>\nThe workspace tools work in the folder \"my-app\" on the user's computer, at /workspace.\n</workspace_folders>" {
+	if index, _ := m.RunnerFoldersIndex("s2"); index != "<workspace_folders>\nThe workspace tools work in the folder \"my-app\" on the user's computer, at /workspace.\n"+winLine+"\n"+netLine+"\n</workspace_folders>" {
 		t.Fatalf("flat index = %q", index)
+	}
+}
+
+// A-232: the lines on the user's computer (core/ts: runner-awareness.test.ts).
+const (
+	winLine = `This is the user's own Windows computer, not a Linux sandbox. Commands run in cmd.exe: use its syntax (dir, type, findstr, set NAME=value, %NAME%), or powershell -Command "..." for PowerShell. bash, ls, cat, sed and grep are usually not installed.`
+	netLine = `Servers you start listen on the user's computer: give the user http://127.0.0.1:<port>. Only the tools the user installed are there (python, node, go...): check that one runs before relying on it.`
+)
+
+// A-232: host paths and the runner's shell; no machine lines when commands are off.
+func TestSandboxManagerRunnerFoldersIndexHostPaths(t *testing.T) {
+	hub := sandboxhub.NewSandboxHub()
+	m := agent.NewSandboxManager(hub, "agent-1", nil)
+	runner := sandboxhub.NewRunnerSandbox(sandboxhub.RunnerSandboxOptions{
+		ID: "remote:runner:s1",
+		Hello: sandboxhub.RunnerHello{
+			Type: "hello", Protocol: sandboxhub.RunnerProtocolVersion, OS: sandboxhub.OSDarwin, Shell: "zsh",
+			FolderName: "app", AllowExec: true,
+			Folders: []sandboxhub.RunnerFolder{{Name: "app", AllowExec: true, HostPath: "/Users/me/app"}, {Name: "docs", HostPath: "/Users/me/docs"}},
+		},
+		Send: func(sandboxhub.RunnerMessage) error { return nil },
+	})
+	if _, err := hub.AttachRunner("agent-1", "s1", runner); err != nil {
+		t.Fatal(err)
+	}
+	index, _ := m.RunnerFoldersIndex("s1")
+	for _, want := range []string{
+		"- /workspace/app = /Users/me/app (the working directory: relative paths and commands start here)",
+		"- /workspace/docs = /Users/me/docs (commands are off)",
+		"This is the user's own macOS computer, not a sandbox. Commands run in zsh.",
+		netLine,
+	} {
+		if !strings.Contains(index, want) {
+			t.Fatalf("index has no %q:\n%s", want, index)
+		}
+	}
+	if info, _ := hub.RunnerInfo("agent-1", "s1"); info.Shell != "zsh" || info.Folders[0].HostPath != "/Users/me/app" {
+		t.Fatalf("RunnerInfo = %+v", info)
+	}
+
+	off := sandboxhub.NewRunnerSandbox(sandboxhub.RunnerSandboxOptions{
+		ID:    "remote:runner:s2",
+		Hello: sandboxhub.RunnerHello{Type: "hello", Protocol: 1, OS: sandboxhub.OSWindows, FolderName: "my-app"},
+		Send:  func(sandboxhub.RunnerMessage) error { return nil },
+	})
+	if _, err := hub.AttachRunner("agent-1", "s2", off); err != nil {
+		t.Fatal(err)
+	}
+	if index, _ := m.RunnerFoldersIndex("s2"); strings.Contains(index, "Commands run in") {
+		t.Fatalf("commands are off, yet the index names a shell:\n%s", index)
 	}
 }
 

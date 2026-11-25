@@ -58,6 +58,9 @@ type ContextManager struct {
 	// workspaceIndex (A-159) resolves the folders on the user's computer the turn's
 	// session works in (<workspace_folders>) on every PrepareMessages. Nil means none.
 	workspaceIndex func(ctx context.Context, session kernel.Session) (string, bool)
+	// clientIndex (A-233) resolves the note on the client the turn comes from (<client>,
+	// e.g. a terminal app has no preview panel) on every PrepareMessages. Nil means none.
+	clientIndex func(ctx context.Context, session kernel.Session) (string, bool)
 	// projectInstructions (A-227) resolves the AGENTS.md files of the folders the turn's
 	// session works in (<project_instructions>) on every PrepareMessages, from the
 	// conversation the model is about to see. Nil means none.
@@ -134,6 +137,19 @@ func WithWorkspaceIndex(f func(ctx context.Context, session kernel.Session) (str
 	return func(c *ContextManager) {
 		if f != nil {
 			c.workspaceIndex = f
+		}
+	}
+}
+
+// WithClientIndex sets the source of the client note (A-233): <client>, e.g. that a
+// terminal app has no preview panel. It goes right after the workspace index, in the same
+// section of the context breakdown (the system prompt). It is called on every
+// PrepareMessages with the ctx of the model call and the turn's session; the bool is
+// false (or the text empty) when no note is needed. A nil function is ignored.
+func WithClientIndex(f func(ctx context.Context, session kernel.Session) (string, bool)) ContextOption {
+	return func(c *ContextManager) {
+		if f != nil {
+			c.clientIndex = f
 		}
 	}
 }
@@ -279,11 +295,25 @@ func (c *ContextManager) Prepare(ctx context.Context, msgs []kernel.Message, mc 
 		system = withIndex(system, secretsText)
 		sections = append(sections, agentloop.ContextSection{Key: agentloop.ContextSecrets, Text: secretsText})
 	}
+	var workspace string
 	if c.workspaceIndex != nil {
 		if index, ok := c.workspaceIndex(ctx, mc.Session); ok && index != "" {
-			system = withIndex(system, index)
-			sections = append(sections, agentloop.ContextSection{Key: agentloop.ContextSystemPrompt, Text: index})
+			workspace = index
 		}
+	}
+	// A-233: the client note sits with the folders (both say where the work shows).
+	if c.clientIndex != nil {
+		if note, ok := c.clientIndex(ctx, mc.Session); ok && note != "" {
+			if workspace != "" {
+				workspace += "\n\n" + note
+			} else {
+				workspace = note
+			}
+		}
+	}
+	if workspace != "" {
+		system = withIndex(system, workspace)
+		sections = append(sections, agentloop.ContextSection{Key: agentloop.ContextSystemPrompt, Text: workspace})
 	}
 	// A-227: the project's AGENTS.md files, right after the folders they belong to.
 	if c.projectInstructions != nil {

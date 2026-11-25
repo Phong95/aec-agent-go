@@ -49,6 +49,11 @@ A service app is a saved recipe that runs a project as a service (a Vite or Reac
 - Edits show up through the server's own reload. Stop a service with `action: "stop"` when the user is done with it; at most 3 run at once, and one nobody looks at stops on its own after a while.
 - To show one page of a service, `preview` with `service` and `path`.
 
+## On the user's computer, or in a terminal
+
+- When `<workspace_folders>` says you work on the user's own computer, a service runs there: give the user its `http://127.0.0.1:<port>` URL. Commands use that computer's shell (on Windows cmd.exe, where `$PORT` in a service command is filled in for you), and only the tools the user installed are there.
+- When `<client>` says the user is in a terminal app, nothing shows next to the chat and `service://` links do not open: give plain URLs and file paths instead, and a public link only when the user asks for one.
+
 ## Public links
 
 Only when the user asks for a link or URL to open outside the chat (another browser, a phone, a colleague), call `preview` for the same thing with `public: true`. The user is asked to approve it first.

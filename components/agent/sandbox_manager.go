@@ -259,6 +259,9 @@ func (m *SandboxManager) SessionFoldersIndex(sessionID string) (string, bool) {
 // RunnerFoldersIndex (A-159) is the session's runner folders for the system message
 // (<workspace_folders>), so the model knows where each one is; false = the session has
 // no runner.
+// A-232: also each folder's path on the user's computer (when the runner sent it), and
+// that machine's OS, shell and localhost (runnerMachineLines), so the model writes
+// commands for it the first time and gives the user local URLs.
 func (m *SandboxManager) RunnerFoldersIndex(sessionID string) (string, bool) {
 	sb, ok := m.hub.Runner(m.agentID, m.sessionOf(sessionID))
 	if !ok {
@@ -275,7 +278,11 @@ func (m *SandboxManager) RunnerFoldersIndex(sessionID string) (string, bool) {
 		if !folder.AllowExec {
 			off = " (commands are off)"
 		}
-		lines = append(lines, `The workspace tools work in the folder "`+folder.Name+`" on the user's computer, at /workspace`+off+".")
+		at := ""
+		if folder.HostPath != "" {
+			at = " (" + folder.HostPath + ")"
+		}
+		lines = append(lines, `The workspace tools work in the folder "`+folder.Name+`"`+at+` on the user's computer, at /workspace`+off+".")
 	} else {
 		lines = append(lines, "The workspace tools work in these folders on the user's computer:")
 		for i, f := range folders {
@@ -287,6 +294,9 @@ func (m *SandboxManager) RunnerFoldersIndex(sessionID string) (string, bool) {
 				notes = append(notes, "commands are off")
 			}
 			line := "- /workspace/" + f.Name
+			if f.HostPath != "" {
+				line += " = " + f.HostPath
+			}
 			if len(notes) > 0 {
 				line += " (" + strings.Join(notes, "; ") + ")"
 			}
@@ -296,11 +306,49 @@ func (m *SandboxManager) RunnerFoldersIndex(sessionID string) (string, bool) {
 			lines = append(lines, "Use the full path (/workspace/<folder>/...) for files in the other folders, and the terminal's cwd to run a command in one.")
 		}
 	}
+	// A-232: the machine, when the session can run commands there.
+	for _, f := range folders {
+		if f.AllowExec {
+			lines = append(lines, runnerMachineLines(sb.Traits().OS, sb.Hello().Shell)...)
+			break
+		}
+	}
 	if !sb.Connected() {
 		lines = append(lines, "The app is offline: these tools fail until it reconnects.")
 	}
 	lines = append(lines, "</workspace_folders>")
 	return strings.Join(lines, "\n"), true
+}
+
+// runnerMachineLines (A-232) is what the model must know about the user's computer a
+// runner works on: its OS and the shell commands run in (a runner is never the Linux
+// container the tool texts describe), and that servers listen there (the user opens
+// http://127.0.0.1:<port>). shell "" means unknown. (core/ts: runnerMachineLines, the
+// same text.)
+func runnerMachineLines(osName sandboxhub.OS, shell string) []string {
+	var lines []string
+	if osName == sandboxhub.OSWindows {
+		sh := shell
+		if sh == "" {
+			sh = "cmd.exe"
+		}
+		if sh == "cmd.exe" {
+			lines = append(lines, `This is the user's own Windows computer, not a Linux sandbox. Commands run in cmd.exe: use its syntax (dir, type, findstr, set NAME=value, %NAME%), or powershell -Command "..." for PowerShell. bash, ls, cat, sed and grep are usually not installed.`)
+		} else {
+			lines = append(lines, "This is the user's own Windows computer, not a Linux sandbox. Commands run in "+sh+": use its syntax. bash, sed and grep are usually not installed.")
+		}
+	} else {
+		name := "Linux"
+		if osName == sandboxhub.OSDarwin {
+			name = "macOS"
+		}
+		sh := shell
+		if sh == "" {
+			sh = "sh"
+		}
+		lines = append(lines, "This is the user's own "+name+" computer, not a sandbox. Commands run in "+sh+".")
+	}
+	return append(lines, "Servers you start listen on the user's computer: give the user http://127.0.0.1:<port>. Only the tools the user installed are there (python, node, go...): check that one runs before relying on it.")
 }
 
 // WorkspaceFolders (A-227) are the logical paths of the folders the session works in, the

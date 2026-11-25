@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -251,8 +252,13 @@ func (v *view) StartService(ctx context.Context, spec sandboxhub.ServiceSpec) (s
 	if err != nil {
 		return sandboxhub.ServiceInfo{}, v.fail("Could not create the service log: "+err.Error(), kernel.SandboxCodeEnvironmentUnavailable)
 	}
+	// A-233: cmd.exe does not expand $PORT, the form every tool text and app uses.
+	command := spec.Command
+	if runtime.GOOS == "windows" {
+		command = WithPortNumber(command, port)
+	}
 	// The service outlives this call: it must not be killed when the caller's ctx ends.
-	cmd := shellCommand(context.WithoutCancel(ctx), []string{spec.Command})
+	cmd := shellCommand(context.WithoutCancel(ctx), []string{command})
 	cmd.Dir = res.realPath
 	cmd.Env = buildEnv(env)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
@@ -417,4 +423,33 @@ func (s *Sandbox) stopServices() {
 	for _, svc := range all {
 		svc.waitDone()
 	}
+}
+
+// WithPortNumber (A-233) is a service command with $PORT and ${PORT} replaced by the port
+// number ($PORTS and $PORT_X stay). On Windows the shell is cmd.exe, which expands only
+// %PORT%: without this, "vite --port $PORT" gets the text "$PORT". PORT is still in the
+// environment, so %PORT% and $env:PORT work too. (core/ts: withPortNumber, host-sandbox.ts.)
+func WithPortNumber(command string, port int) string {
+	n := strconv.Itoa(port)
+	var b strings.Builder
+	for i := 0; i < len(command); {
+		rest := command[i:]
+		switch {
+		case strings.HasPrefix(rest, "${PORT}"):
+			b.WriteString(n)
+			i += len("${PORT}")
+		case strings.HasPrefix(rest, "$PORT") && (len(rest) == len("$PORT") || !isWordByte(rest[len("$PORT")])):
+			b.WriteString(n)
+			i += len("$PORT")
+		default:
+			b.WriteByte(command[i])
+			i++
+		}
+	}
+	return b.String()
+}
+
+// isWordByte reports whether c is an ASCII letter, digit or underscore.
+func isWordByte(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }

@@ -472,7 +472,8 @@ func TestRunnerFollowsFoldersAddedAndRemoved(t *testing.T) {
 		t.Fatalf("changes = %v", changes)
 	}
 	info, _ := hub.RunnerInfo("agent-1", "s1")
-	wantFolders := []sandboxhub.RunnerFolder{{Name: filepath.Base(folder), AllowExec: true}, {Name: filepath.Base(second), AllowExec: false}}
+	// A-234: with each folder's path on this machine.
+	wantFolders := []sandboxhub.RunnerFolder{{Name: filepath.Base(folder), AllowExec: true, HostPath: folder}, {Name: filepath.Base(second), AllowExec: false, HostPath: second}}
 	if info.FolderName != filepath.Base(folder) || !info.AllowExec || len(info.Folders) != 2 || info.Folders[0] != wantFolders[0] || info.Folders[1] != wantFolders[1] {
 		t.Fatalf("info = %+v", info)
 	}

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Phong95/aec-agent-go/components/sandboxhub"
 	"github.com/Phong95/aec-agent-go/components/toolhub"
@@ -169,6 +171,27 @@ type shown struct {
 	folder string
 	// needs are the workspace paths a public URL must reach (the page, the file an app opens).
 	needs []string
+	// localURL (A-233) is a runner's service: its page's URL on the user's computer.
+	localURL string
+}
+
+// withoutPanel (A-233) is the result text for a client without a preview panel (a
+// terminal app): nothing is shown next to the chat, so the model gives the local URL (a
+// runner's service), or the file's path or a public URL.
+func withoutPanel(s *shown, public bool) string {
+	label := s.label
+	if label != "" {
+		r, size := utf8.DecodeRuneInString(label)
+		label = string(unicode.ToUpper(r)) + label[size:]
+	}
+	text := label + " is ready, but the user's app has no preview panel next to the chat."
+	if s.localURL != "" {
+		return text + " It runs on the user's computer: give the user " + s.localURL + " to open it."
+	}
+	if public {
+		return text
+	}
+	return text + " Give the user the file's path, or call again with public: true for a URL they can open (only when they want a link)."
 }
 
 // previewArgs are the arguments of one preview call.
@@ -241,12 +264,23 @@ func (t *PreviewTool) Execute(ctx context.Context, args kernel.Arguments, tc too
 		if fail != "" {
 			return argError(tool, fail), nil
 		}
-		note := toolhub.CiteLinkNote(*s.link)
-		if s.link.Type == "image" {
-			note = embedImageNote(*s.link)
+		// A-233: a client without a preview panel shows no link: the text says what to give instead.
+		panel := kernel.HasPreviewPanel(tc.Client)
+		content := s.content
+		note := ""
+		if panel {
+			if s.localURL != "" {
+				content += " It also runs on the user's computer at " + s.localURL + "."
+			}
+			note = toolhub.CiteLinkNote(*s.link)
+			if s.link.Type == "image" {
+				note = embedImageNote(*s.link)
+			}
+		} else {
+			content = withoutPanel(s, p.public)
 		}
 		if !p.public {
-			out := toolkit.Result(s.content+note, s.meta)
+			out := toolkit.Result(content+note, s.meta)
 			out.Link = s.link
 			return out, nil
 		}
@@ -270,7 +304,7 @@ func (t *PreviewTool) Execute(ctx context.Context, args kernel.Arguments, tc too
 			folder = folderRel
 		}
 		text := t.share(ctx, s, folder, p.hours, tc)
-		out := toolkit.Result(s.content+text+note, s.meta)
+		out := toolkit.Result(content+text+note, s.meta)
 		out.Link = s.link
 		return out, nil
 	}), nil
@@ -488,7 +522,12 @@ func showService(ctx context.Context, env sandboxhub.View, name, p string) (*sho
 	meta.Set("service", name)
 	meta.Set("port", found.Port)
 	meta.Set("uri", link.URI)
-	return &shown{link: link, content: label + " is live next to the chat.", label: "the service " + label, meta: meta, isService: true}, "", nil
+	s := &shown{link: link, content: label + " is live next to the chat.", label: "the service " + label, meta: meta, isService: true}
+	// A-233: a runner's service listens on the user's computer.
+	if onUsersComputer(env) {
+		s.localURL = localURL(found.Port, page)
+	}
+	return s, "", nil
 }
 
 // showServiceApp shows a service app's running service (A-223).

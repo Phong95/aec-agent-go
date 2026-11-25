@@ -464,6 +464,11 @@ func New(ctx context.Context, deps Deps, p profile.AgentProfile, opts ...Option)
 			return a.instructions.Index(ctx, session.ID, msgs)
 		}))
 	}
+	// A-233: the note on a client without a preview panel (a terminal app).
+	ctxOpts = append(ctxOpts, WithClientIndex(func(_ context.Context, session kernel.Session) (string, bool) {
+		note := kernel.ClientNote(a.conv.TurnClient(session.ID))
+		return note, note != ""
+	}))
 	// A-213: the MCP servers' state and instructions, and the tools tool_search can load.
 	ctxOpts = append(ctxOpts, WithMcpIndex(func(_ context.Context, session kernel.Session) (string, bool) {
 		return a.mcpTools.Index(session.ID)
@@ -574,6 +579,8 @@ func New(ctx context.Context, deps Deps, p profile.AgentProfile, opts ...Option)
 		// Telegram) sends its results back to that chat.
 		// Update (A-127): and the home chats of the agent's channels.
 		JobDeliveryOptions: a.channels.deliveryOptions,
+		// A-233: the client of the session's running turn (where previews and links show).
+		Client: a.conv.TurnClient,
 		// A-219: for the channel tool. A-220: for the conversations tool.
 		Channels:      channelToolPort{a.channels},
 		Conversations: a.conv,
@@ -949,7 +956,8 @@ func (a *Agent) ListProviders() []string { return a.models.ListProviders() }
 func (a *Agent) Chat(ctx context.Context, message string, opts ...ChatOption) (agentloop.RunResult, error) {
 	o := chatOptions(opts)
 	// A-136: readOnly - the turn runs in plan mode (/review).
-	runCtx, turn, err := a.conv.beginTurn(ctx, o.sessionID, turnOptions{readOnly: o.readOnly})
+	// A-233: client - where the user reads the reply (tools and the system message read it).
+	runCtx, turn, err := a.conv.beginTurn(ctx, o.sessionID, turnOptions{readOnly: o.readOnly, client: o.client})
 	if err != nil {
 		return agentloop.RunResult{}, err
 	}
@@ -987,7 +995,7 @@ func (a *Agent) Chat(ctx context.Context, message string, opts ...ChatOption) (a
 func (a *Agent) ChatStream(ctx context.Context, message string, opts ...ChatOption) iter.Seq2[kernel.StreamChunk, error] {
 	o := chatOptions(opts)
 	return func(yield func(kernel.StreamChunk, error) bool) {
-		runCtx, turn, err := a.conv.beginTurn(ctx, o.sessionID, turnOptions{readOnly: o.readOnly})
+		runCtx, turn, err := a.conv.beginTurn(ctx, o.sessionID, turnOptions{readOnly: o.readOnly, client: o.client})
 		if err != nil {
 			yield(kernel.StreamChunk{}, err)
 			return
@@ -1384,7 +1392,8 @@ func (a *Agent) StartJobs(ctx context.Context) error {
 // supplies its own runner when a run must also take its own bookkeeping (a stop
 // registry, traces, usage) or its own per-session lock.
 func (a *Agent) runJobTurn(ctx context.Context, rc job.RunContext) (job.RunResult, error) {
-	result, err := a.Chat(ctx, rc.Prompt, WithChatSession(rc.SessionID))
+	// A-233: nobody watches a job's run next to a chat.
+	result, err := a.Chat(ctx, rc.Prompt, WithChatSession(rc.SessionID), WithChatClient(kernel.ClientJob))
 	if err != nil {
 		// A run stopped while it waited for its session is a stopped run, not a failure.
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
@@ -1483,7 +1492,8 @@ func (a *Agent) StartChannels(ctx context.Context) error { return a.channels.sta
 // -> Phase 2: streamed (ChatStream + channel.TurnFromStream), so the chat shows the reply
 // while it is written.
 func (a *Agent) runChannelTurn(ctx context.Context, tc channel.TurnContext) (channel.TurnResult, error) {
-	opts := []ChatOption{WithChatSession(tc.SessionID)}
+	// A-233: a chat app has no preview panel.
+	opts := []ChatOption{WithChatSession(tc.SessionID), WithChatClient(kernel.ClientChannel)}
 	// A-136: readOnly - a /review sent from the chat.
 	if tc.ReadOnly {
 		opts = append(opts, WithChatReadOnly())

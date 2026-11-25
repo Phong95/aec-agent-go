@@ -53,6 +53,7 @@ func OpenRunnerFolders(ctx context.Context, folders []sandboxhub.RunnerFolderSpe
 	if len(folders) == 0 {
 		return nil, kernel.NewSandboxError("The runner needs at least one folder", kernel.SandboxCodeInvalidArgument, "")
 	}
+	// A-234: with this machine's shell, for the hello.
 	set := sandboxhub.NewRunnerFolders(func(ctx context.Context, folder string) (sandboxhub.View, string, error) {
 		view, err := OpenRunnerFolder(ctx, folder, limits)
 		if err != nil {
@@ -63,7 +64,7 @@ func OpenRunnerFolders(ctx context.Context, folders []sandboxhub.RunnerFolderSpe
 			key = strings.ToLower(key)
 		}
 		return view, key, nil
-	})
+	}, sandboxhub.WithRunnerShell(Shell()))
 	for _, f := range folders {
 		if _, err := set.Add(ctx, f); err != nil {
 			return nil, err

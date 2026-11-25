@@ -24,6 +24,8 @@ type callOptions struct {
 	readOnly bool
 	// attachments are the images attached to the turn's message (A-165, WithChatAttachments).
 	attachments []kernel.MessageAttachment
+	// client is the client the turn comes from (A-233, WithChatClient); "" means unknown.
+	client kernel.ClientSurface
 }
 
 // ChatOption is a per-call option of Agent.Chat and Agent.ChatStream. Every
@@ -180,6 +182,18 @@ func (a chatAttachmentsOption) applyChat(o *callOptions) {
 func WithChatAttachments(attachments ...kernel.MessageAttachment) ChatOption {
 	return chatAttachmentsOption{attachments: slices.Clone(attachments)}
 }
+
+// chatClientOption is the ChatOption of WithChatClient (A-233).
+type chatClientOption struct{ client kernel.ClientSurface }
+
+func (c chatClientOption) applyChat(o *callOptions) { o.client = c.client }
+
+// WithChatClient (A-233) says which client the turn comes from (web, desktop, terminal,
+// channel, job). Tools and the system message read it while the turn runs
+// (toolhub.Context.Client): a client without a preview panel gets plain URLs instead of
+// "next to the chat" and service:// links. "" (the default) means unknown, treated as a
+// client with a panel. (core/ts: RunOptions.client.)
+func WithChatClient(client kernel.ClientSurface) ChatOption { return chatClientOption{client: client} }
 
 // chatOptions applies opts in order. A nil option is skipped.
 func chatOptions(opts []ChatOption) callOptions {

@@ -123,6 +123,9 @@ type ConversationManager struct {
 	// (WithChatReadOnly, e.g. /review): that turn runs in plan mode whatever the session's
 	// own approval mode. Cleared when the turn ends.
 	readOnlyTurns map[string]bool
+	// turnClients (A-233) is the client of each session's running turn, when it said
+	// (WithChatClient). Cleared when the turn ends.
+	turnClients map[string]kernel.ClientSurface
 	// bus and agentID (A-135) are where SessionApprovalModeChanged is emitted (nil bus =
 	// no event).
 	bus     events.Bus
@@ -190,7 +193,7 @@ func WithDefaultApprovalMode(mode func() kernel.ApprovalMode) ConversationOption
 // (A-97: "active session" is the default session; the clock option stamps the messages
 // of the Conversations Open loads.)
 func NewConversationManager(hub *persistence.PersistenceHub, opts ...ConversationOption) *ConversationManager {
-	c := &ConversationManager{hub: hub, now: kernel.NowISO, closing: make(chan struct{}), openTurns: map[string]*Conversation{}, readOnlyTurns: map[string]bool{}}
+	c := &ConversationManager{hub: hub, now: kernel.NowISO, closing: make(chan struct{}), openTurns: map[string]*Conversation{}, readOnlyTurns: map[string]bool{}, turnClients: map[string]kernel.ClientSurface{}}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(c)
@@ -364,6 +367,8 @@ type turnOptions struct {
 	// readOnly runs the turn in plan mode (only read-only tool calls), whatever the
 	// session's approval mode (WithChatReadOnly, /review).
 	readOnly bool
+	// client (A-233) is the client the turn comes from (TurnClient), until it ends.
+	client kernel.ClientSurface
 }
 
 // beginTurn starts one turn: it resolves the session (sessionID, else the default
@@ -391,12 +396,16 @@ func (c *ConversationManager) beginTurn(ctx context.Context, sessionID string, o
 	if opts.readOnly {
 		c.readOnlyTurns[id] = true
 	}
+	if opts.client != "" {
+		c.turnClients[id] = opts.client
+	}
 	c.openMu.Unlock()
 	end := func() {
 		c.openMu.Lock()
 		if c.openTurns[id] == conv {
 			delete(c.openTurns, id)
 			delete(c.readOnlyTurns, id)
+			delete(c.turnClients, id)
 		}
 		c.openMu.Unlock()
 		release()
@@ -414,6 +423,14 @@ func (c *ConversationManager) openTurn(sessionID string) *Conversation {
 // IsBusy (A-136) reports whether a turn is running in the session now.
 func (c *ConversationManager) IsBusy(sessionID string) bool {
 	return c.openTurn(sessionID) != nil
+}
+
+// TurnClient (A-233) is the client of the turn running in the session (WithChatClient);
+// "" when no turn runs there or it did not say.
+func (c *ConversationManager) TurnClient(sessionID string) kernel.ClientSurface {
+	c.openMu.Lock()
+	defer c.openMu.Unlock()
+	return c.turnClients[sessionID]
 }
 
 // isReadOnlyTurn (A-136) reports whether the turn running in the session is read-only.
