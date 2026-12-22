@@ -280,6 +280,16 @@ func (p *channelPrompts) answerButton(key string, sender channel.Sender, data st
 }
 
 // hasQuestion reports whether a chat has a question waiting for an answer.
+// mayAnswer (A-241) reports whether a message from sender would answer the chat's pending
+// question (it is from who started the turn). Checked before a file sent as the answer is
+// fetched.
+func (p *channelPrompts) mayAnswer(key string, sender channel.Sender) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pr := p.oldestLocked(key, "clarify")
+	return pr != nil && sender.ID == pr.chat.initiator.ID
+}
+
 func (p *channelPrompts) hasQuestion(key string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -279,6 +279,57 @@ type InboundMessage struct {
 	MentionsBot bool `json:"mentionsBot,omitempty"`
 	// ReplyToBot is true when the message replies to one of the bot's messages.
 	ReplyToBot bool `json:"replyToBot,omitempty"`
+	// Attachments (A-241) are the files the message carries (a document, a photo). The
+	// adapter only describes them; the channel manager fetches them with Downloader once
+	// the sender has passed the access check. Nil = none.
+	Attachments []Attachment `json:"attachments,omitempty"`
+	// MediaGroupID (A-241) is the platform's album id: files sent together arrive as one
+	// message each with the same id (Telegram's media_group_id). The channel manager
+	// collects them into one turn.
+	MediaGroupID string `json:"mediaGroupId,omitempty"`
+	// Unsupported (A-241) describes, for the user, what the message carried that the
+	// adapter cannot pass on ("a voice message", "a sticker"). The channel manager tells
+	// the user so.
+	Unsupported string `json:"unsupported,omitempty"`
+}
+
+// AttachmentKind is Attachment.Kind (A-241). "image" files may go to a vision model as an
+// image.
+type AttachmentKind string
+
+// The attachment kinds.
+const (
+	AttachmentDocument AttachmentKind = "document"
+	AttachmentImage    AttachmentKind = "image"
+)
+
+// Attachment is one file of an inbound message, as the platform describes it (not yet
+// downloaded) (A-241).
+type Attachment struct {
+	// ID is the platform's file id, handed back to Downloader.Download.
+	ID string `json:"id"`
+	// Name is the file name the user sent, or one the adapter made up (a photo has none).
+	Name string `json:"name"`
+	// MediaType is the MIME type, when the platform reports it.
+	MediaType string `json:"mediaType,omitempty"`
+	// Size is in bytes, when the platform reports it (0 = unknown).
+	Size int64          `json:"size,omitempty"`
+	Kind AttachmentKind `json:"kind"`
+}
+
+// DownloadOptions are Downloader.Download's options (A-241). The context carries the
+// timeout and the stop.
+type DownloadOptions struct {
+	// MaxBytes: more bytes than this fail with CodeTooLarge (and nothing is returned).
+	MaxBytes int64
+}
+
+// Downloader is an optional Adapter method (A-241): fetch the bytes of one of an inbound
+// message's attachments. An adapter without it sends no attachments. It fails with
+// CodeTooLarge past opts.MaxBytes, CodeDownloadFailed otherwise; the error never contains
+// a credential (a Telegram file URL holds the bot token).
+type Downloader interface {
+	Download(ctx context.Context, a Attachment, opts DownloadOptions) ([]byte, error)
 }
 
 // Target is where to send: a chat, optionally a thread in it and a message to reply to.
@@ -337,6 +388,9 @@ type Capabilities struct {
 	Markdown bool
 	// Buttons: Send and Edit show OutboundMessage.Buttons, and presses reach Sink.Button.
 	Buttons bool
+	// MaxDownloadBytes (A-241) is the largest file Download can fetch, in bytes (Telegram's
+	// Bot API: 20 MB). 0 = no limit of the platform's own; the channel manager's applies.
+	MaxDownloadBytes int64
 }
 
 // AdapterStatus is what an adapter reports through its Sink.
@@ -521,11 +575,34 @@ type TurnContext struct {
 	// ReadOnly (A-136) runs the turn read-only (plan mode) - a /review sent from the chat.
 	// A runner passes it on (agent.WithChatReadOnly).
 	ReadOnly bool `json:"readOnly,omitempty"`
+	// Attachments (A-241) are the images sent in the chat, for a session whose model can
+	// see images. A runner passes them on (agent.WithChatAttachments). Other files are
+	// already saved in the session's workspace, and Text names their paths.
+	Attachments []kernel.MessageAttachment `json:"attachments,omitempty"`
+	// Files (A-241) is every file the message carried, as it was handed over (saved or
+	// attached).
+	Files []ReceivedFile `json:"files,omitempty"`
 	// OnChunk hands each chunk of the turn to the channel (text, tool calls, tool
 	// results) so it can show the reply while it is written and the tools as they run. A
 	// runner that streams (Agent.ChatStream) calls it; one that does not leaves the chat
 	// with the final reply only. Never nil when the agent calls the runner.
 	OnChunk func(kernel.StreamChunk) `json:"-"`
+}
+
+// ReceivedFile (A-241) is a file of a channel message, as the turn gets it.
+type ReceivedFile struct {
+	// Name is the name it was saved under (or, for an image sent to the model, the name it
+	// came with).
+	Name      string         `json:"name"`
+	Kind      AttachmentKind `json:"kind"`
+	MediaType string         `json:"mediaType,omitempty"`
+	// Bytes is its size.
+	Bytes int64 `json:"bytes"`
+	// Path is where it was saved in the session's workspace; "" for an image sent to the
+	// model instead.
+	Path string `json:"path,omitempty"`
+	// Attached: the image went to the model as an image (TurnContext.Attachments).
+	Attached bool `json:"attached,omitempty"`
 }
 
 // TurnResult is what a TurnRunner returns for a finished turn.

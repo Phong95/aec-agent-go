@@ -111,6 +111,10 @@ type FakeChannelAdapter struct {
 	cmds    []channel.BotCommand
 	// failNext is what the next Send returns (FailNextSend); nil means it succeeds.
 	failNext error
+	// files (A-241) are the bytes Download hands back, by attachment id (SetFile).
+	files map[string][]byte
+	// downloads (A-241) are the attachments Download was asked for, in order.
+	downloads []channel.Attachment
 }
 
 var (
@@ -118,7 +122,41 @@ var (
 	_ channel.TypingSender  = (*FakeChannelAdapter)(nil)
 	_ channel.Editor        = (*FakeChannelAdapter)(nil)
 	_ channel.CommandSetter = (*FakeChannelAdapter)(nil)
+	_ channel.Downloader    = (*FakeChannelAdapter)(nil)
 )
+
+// SetFile (A-241) sets the bytes Download hands back for an attachment id. An id that was
+// not set fails with channel.CodeDownloadFailed.
+func (a *FakeChannelAdapter) SetFile(id string, data []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.files == nil {
+		a.files = map[string][]byte{}
+	}
+	a.files[id] = data
+}
+
+// Download (A-241) returns the bytes set with SetFile.
+func (a *FakeChannelAdapter) Download(_ context.Context, att channel.Attachment, opts channel.DownloadOptions) ([]byte, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.downloads = append(a.downloads, att)
+	data, ok := a.files[att.ID]
+	if !ok {
+		return nil, channel.NewError("no file "+att.ID, channel.CodeDownloadFailed, "")
+	}
+	if opts.MaxBytes > 0 && int64(len(data)) > opts.MaxBytes {
+		return nil, channel.NewError(fmt.Sprintf("%q is too large", att.Name), channel.CodeTooLarge, "")
+	}
+	return slices.Clone(data), nil
+}
+
+// Downloads (A-241) returns the attachments Download was asked for, in order.
+func (a *FakeChannelAdapter) Downloads() []channel.Attachment {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.downloads)
+}
 
 // Channel returns the channel the adapter was built for.
 func (a *FakeChannelAdapter) Channel() channel.Channel { return a.ch.Clone() }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -159,7 +160,7 @@ func TestStartReadsTheAccountAndDeliversMessages(t *testing.T) {
 	waitFor(t, "a message", func() bool { m, _ := s.snapshot(); return len(m) == 1 })
 	m, _ := s.snapshot()
 	want := channel.InboundMessage{MessageID: "1", Chat: channel.Chat{ID: "5", Type: channel.ChatDM}, Sender: channel.Sender{ID: "5", Name: "Ann", Username: "ann"}, Text: "hello"}
-	if m[0] != want {
+	if !reflect.DeepEqual(m[0], want) {
 		t.Fatalf("message = %+v", m[0])
 	}
 	// The next poll confirms the batch through its offset and asks only for messages.

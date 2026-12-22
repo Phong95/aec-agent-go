@@ -20,6 +20,10 @@ const (
 	CodeNotRunning ErrorCode = "not_running"
 	// CodeLimitReached: the agent already has MaxChannelsPerAgent channels.
 	CodeLimitReached ErrorCode = "limit_reached"
+	// CodeTooLarge (A-241): a file sent in the chat is larger than the channel can fetch.
+	CodeTooLarge ErrorCode = "too_large"
+	// CodeDownloadFailed (A-241): a file sent in the chat could not be fetched from the platform.
+	CodeDownloadFailed ErrorCode = "download_failed"
 )
 
 // Error is a failure of a channel operation (the ChannelError of core/ts). Only

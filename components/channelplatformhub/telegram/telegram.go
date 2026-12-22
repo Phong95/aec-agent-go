@@ -22,7 +22,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -45,6 +47,10 @@ const (
 	maxSendRetryAfter = 30
 )
 
+// MaxDownloadBytes (A-241) is the largest file the standard Bot API lets a bot download
+// (getFile): 20 MB.
+const MaxDownloadBytes int64 = 20 * 1024 * 1024
+
 // Options configures the adapters of the platform.
 type Options struct {
 	// APIBaseURL defaults to https://api.telegram.org; set it for a local Bot API server or tests.
@@ -53,6 +59,9 @@ type Options struct {
 	PollTimeoutSeconds int
 	// Client is the HTTP client (default: a client without a timeout; every call has its own).
 	Client *http.Client
+	// MaxDownloadBytes (A-241) is the largest file Download fetches (default 20 MB, the
+	// standard Bot API's limit). Raise it only for a local Bot API server.
+	MaxDownloadBytes int64
 }
 
 // Platform returns the Telegram platform, for aec.AgentCore.UseChannelPlatform. A channel
@@ -81,6 +90,7 @@ type Adapter struct {
 	baseURL     string
 	pollTimeout int
 	client      *http.Client
+	maxDownload int64
 
 	mu      sync.Mutex
 	started bool
@@ -96,6 +106,7 @@ var (
 	_ channel.TypingSender  = (*Adapter)(nil)
 	_ channel.Editor        = (*Adapter)(nil)
 	_ channel.CommandSetter = (*Adapter)(nil)
+	_ channel.Downloader    = (*Adapter)(nil)
 )
 
 // NewAdapter returns an adapter for the bot token.
@@ -112,13 +123,92 @@ func NewAdapter(botToken string, o Options) *Adapter {
 	if client == nil {
 		client = &http.Client{}
 	}
-	return &Adapter{token: botToken, baseURL: base, pollTimeout: poll, client: client}
+	maxDownload := o.MaxDownloadBytes
+	if maxDownload <= 0 {
+		maxDownload = MaxDownloadBytes
+	}
+	return &Adapter{token: botToken, baseURL: base, pollTimeout: poll, client: client, maxDownload: maxDownload}
 }
 
 // Capabilities reports the message length limit, and that Markdown and buttons are
 // rendered.
+// A-241: and the largest file Download fetches.
 func (a *Adapter) Capabilities() channel.Capabilities {
-	return channel.Capabilities{MaxMessageLength: maxMessageLength, Markdown: true, Buttons: true}
+	return channel.Capabilities{MaxMessageLength: maxMessageLength, Markdown: true, Buttons: true, MaxDownloadBytes: a.maxDownload}
+}
+
+// Download (A-241) fetches a document or photo of an inbound message: getFile for its
+// path, then the file itself. The file URL holds the bot token, so no error here names
+// the URL or passes on the HTTP client's own error text.
+func (a *Adapter) Download(ctx context.Context, att channel.Attachment, opts channel.DownloadOptions) ([]byte, error) {
+	limit := a.maxDownload
+	if opts.MaxBytes > 0 && opts.MaxBytes < limit {
+		limit = opts.MaxBytes
+	}
+	if att.Size > limit {
+		return nil, tooLarge(att, limit)
+	}
+	var file tgFile
+	if err := a.call(ctx, "getFile", map[string]any{"file_id": att.ID}, requestTimeout, &file); err != nil {
+		var api *apiError
+		if errors.As(err, &api) && strings.Contains(strings.ToLower(api.msg), "too big") {
+			return nil, tooLarge(att, limit)
+		}
+		return nil, channel.NewError(fmt.Sprintf("Telegram could not find %q: %s", att.Name, safeMessage(ctx, err)), channel.CodeDownloadFailed, "")
+	}
+	if file.FileSize > limit {
+		return nil, tooLarge(att, limit)
+	}
+	if file.FilePath == "" {
+		return nil, channel.NewError(fmt.Sprintf("Telegram gave no path for %q", att.Name), channel.CodeDownloadFailed, "")
+	}
+	failed := func(why string) error {
+		return channel.NewError(fmt.Sprintf("Could not download %q from Telegram: %s", att.Name, why), channel.CodeDownloadFailed, "")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.baseURL+"/file/bot"+a.token+"/"+file.FilePath, nil)
+	if err != nil {
+		return nil, failed("could not build the request")
+	}
+	res, err := a.client.Do(req)
+	if err != nil {
+		return nil, failed(safeMessage(ctx, err))
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, failed(fmt.Sprintf("HTTP %d", res.StatusCode))
+	}
+	if res.ContentLength > limit {
+		return nil, tooLarge(att, limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil {
+		return nil, failed(safeMessage(ctx, err))
+	}
+	if int64(len(data)) > limit {
+		return nil, tooLarge(att, limit)
+	}
+	return data, nil
+}
+
+func tooLarge(att channel.Attachment, limit int64) error {
+	return channel.NewError(fmt.Sprintf("%q is larger than %s, the most a Telegram bot can receive", att.Name, formatMB(limit)), channel.CodeTooLarge, "")
+}
+
+func formatMB(n int64) string {
+	return strconv.FormatFloat(math.Round(float64(n)/(1024*1024)*10)/10, 'f', -1, 64) + " MB"
+}
+
+// safeMessage is why a download failed, without the HTTP client's own text, which can
+// carry the URL and with it the token. A Bot API error (apiError) never does.
+func safeMessage(ctx context.Context, err error) string {
+	if ctx.Err() != nil {
+		return "it took too long or was stopped"
+	}
+	var api *apiError
+	if errors.As(err, &api) {
+		return api.msg
+	}
+	return "the request failed"
 }
 
 // Start checks the token with getMe and starts long polling. The polling runs until Stop,
@@ -371,16 +461,67 @@ func (a *Adapter) toInbound(u tgUpdate) (channel.InboundMessage, bool) {
 	if msg.IsTopicMessage && msg.MessageThreadID != 0 {
 		chat.ThreadID = strconv.FormatInt(msg.MessageThreadID, 10)
 	}
+	// A-241: a document or photo (described here, downloaded by the channel manager), the album it is part of.
+	attachments, unsupported := inboundMedia(msg)
 	return channel.InboundMessage{
 		MessageID: strconv.FormatInt(msg.MessageID, 10),
 		Chat:      chat,
 		Sender: channel.Sender{
 			ID: strconv.FormatInt(msg.From.ID, 10), Name: fullName(*msg.From), Username: msg.From.Username, IsBot: msg.From.IsBot,
 		},
-		Text:        text,
-		MentionsBot: mentions,
-		ReplyToBot:  msg.ReplyTo != nil && msg.ReplyTo.From != nil && msg.ReplyTo.From.ID == botID,
+		Text:         text,
+		MentionsBot:  mentions,
+		ReplyToBot:   msg.ReplyTo != nil && msg.ReplyTo.From != nil && msg.ReplyTo.From.ID == botID,
+		Attachments:  attachments,
+		MediaGroupID: msg.MediaGroupID,
+		Unsupported:  unsupported,
 	}, true
+}
+
+// inboundMedia (A-241) returns the files of a message: a document, or the largest size of
+// a photo. Media the adapter does not pass on (voice, video, stickers...) is described in
+// the second result.
+func inboundMedia(msg *tgMessage) ([]channel.Attachment, string) {
+	// An animation (GIF) also carries a document; it is not a file the user means to hand over.
+	switch {
+	case msg.Animation != nil:
+		return nil, "an animation"
+	case msg.Voice != nil:
+		return nil, "a voice message"
+	case msg.VideoNote != nil:
+		return nil, "a video message"
+	case msg.Video != nil:
+		return nil, "a video"
+	case msg.Audio != nil:
+		return nil, "an audio file"
+	case msg.Sticker != nil:
+		return nil, "a sticker"
+	}
+	if d := msg.Document; d != nil {
+		name := d.FileName
+		if name == "" {
+			name = "file-" + strconv.FormatInt(msg.MessageID, 10)
+		}
+		kind := channel.AttachmentDocument
+		if strings.HasPrefix(d.MimeType, "image/") {
+			kind = channel.AttachmentImage
+		}
+		return []channel.Attachment{{ID: d.FileID, Name: name, MediaType: d.MimeType, Size: d.FileSize, Kind: kind}}, ""
+	}
+	if len(msg.Photo) > 0 {
+		// Telegram sends a photo in several sizes; the largest is the original's resolution.
+		best := msg.Photo[0]
+		for _, p := range msg.Photo[1:] {
+			if p.Width*p.Height > best.Width*best.Height {
+				best = p
+			}
+		}
+		return []channel.Attachment{{
+			ID: best.FileID, Name: "photo-" + strconv.FormatInt(msg.MessageID, 10) + ".jpg",
+			MediaType: "image/jpeg", Size: best.FileSize, Kind: channel.AttachmentImage,
+		}}, ""
+	}
+	return nil, ""
 }
 
 // call is one Bot API call. The token is only in the URL, never in an error message.
@@ -538,6 +679,36 @@ type tgMessage struct {
 	ReplyTo         *struct {
 		From *tgUser `json:"from"`
 	} `json:"reply_to_message"`
+	// A-241: files and albums.
+	MediaGroupID string          `json:"media_group_id"`
+	Document     *tgDocument     `json:"document"`
+	Photo        []tgPhotoSize   `json:"photo"`
+	Animation    json.RawMessage `json:"animation"`
+	Voice        json.RawMessage `json:"voice"`
+	Video        json.RawMessage `json:"video"`
+	VideoNote    json.RawMessage `json:"video_note"`
+	Audio        json.RawMessage `json:"audio"`
+	Sticker      json.RawMessage `json:"sticker"`
+}
+
+type tgDocument struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	MimeType string `json:"mime_type"`
+	FileSize int64  `json:"file_size"`
+}
+
+type tgPhotoSize struct {
+	FileID   string `json:"file_id"`
+	Width    int64  `json:"width"`
+	Height   int64  `json:"height"`
+	FileSize int64  `json:"file_size"`
+}
+
+type tgFile struct {
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size"`
+	FilePath string `json:"file_path"`
 }
 
 type tgCallbackQuery struct {

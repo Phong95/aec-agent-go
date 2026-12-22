@@ -122,6 +122,11 @@ type channelManagerDeps struct {
 	// not answer itself. Nil (or a nil result) means only the chat's own commands (and the
 	// /model, /yolo and /status below).
 	commands func() command.Commands
+	// files (A-241) saves the files sent in a chat and says how many images the session's
+	// model takes.
+	files channelFilesDeps
+	// albumWait (A-241) is how long to wait for the next file of an album (default 1.5 s).
+	albumWait time.Duration
 	// promptTimeout is how long an approval or question waits in the chat (default 5 min).
 	promptTimeout time.Duration
 	// lifetime is the agent's lifetime context; turns and inbound handling derive from it.
@@ -146,7 +151,12 @@ type liveChannel struct {
 }
 
 // chatRun is the running turn of a chat, for /stop.
-type chatRun struct{ cancel context.CancelFunc }
+type chatRun struct {
+	cancel context.CancelFunc
+	// ctx (A-241) is the turn's context, so a file sent as an answer is fetched under the
+	// same stop.
+	ctx context.Context //nolint:containedctx // the running turn's own context, dropped with the run
+}
 
 // chatQueue runs the turns of one chat one after another.
 type chatQueue struct {
@@ -197,6 +207,8 @@ type channelManager struct {
 	// (interaction routing).
 	activeTurns map[string]promptChat
 	prompts     *channelPrompts
+	// albums (A-241) are the albums whose files are still arriving.
+	albums *channelAlbums
 	// unsubscribe drops the scheduled-job subscriptions (phase 3 delivery) on close.
 	unsubscribe []events.Unsubscribe
 	// recordCtx (A-219) bounds adding a sent message to a chat's conversation, which waits
@@ -223,6 +235,7 @@ func newChannelManager(d channelManagerDeps) *channelManager {
 		d: d, live: map[string]*liveChannel{}, states: map[string]channel.State{}, pairings: map[string][]channel.Pairing{},
 		chatSessions: map[string]string{}, chatRuns: map[string]*chatRun{}, chatQueues: map[string]*chatQueue{},
 		ops: map[string]*sync.Mutex{}, seen: map[string]struct{}{}, activeTurns: map[string]promptChat{},
+		albums: newChannelAlbums(d.albumWait),
 	}
 	m.recordCtx, m.stopRecords = context.WithCancel(d.lifetime)
 	m.prompts = newChannelPrompts(channelPromptsDeps{
@@ -402,6 +415,7 @@ func (m *channelManager) close(ctx context.Context, wait bool) error {
 	m.mu.Lock()
 	m.closed = true
 	m.stopRecords()
+	m.albums.cancelPrefix("")
 	for _, run := range m.chatRuns {
 		run.cancel()
 	}
@@ -942,6 +956,25 @@ func (m *channelManager) onInbound(lc *liveChannel, msg channel.InboundMessage) 
 	if duplicate || msg.Sender.IsBot || msg.Chat.Type == channel.ChatChannel {
 		return
 	}
+	// A-241: the files of an album arrive as one message each; they become one message
+	// here, before the group mention rule, so a mention in the caption covers the whole
+	// album.
+	if msg.MediaGroupID != "" {
+		m.albums.add(ch.ID+"\x00"+chatKeyOf(msg)+"\x00"+msg.MediaGroupID, msg, func(album channel.InboundMessage) {
+			if m.isCurrent(lc) && !m.isClosed() {
+				m.route(lc, album)
+			}
+		})
+		return
+	}
+	m.route(lc, msg)
+}
+
+// route handles a message (or a whole album) that passed the duplicate and bot checks.
+func (m *channelManager) route(lc *liveChannel, msg channel.InboundMessage) {
+	m.mu.Lock()
+	ch := lc.ch.Clone()
+	m.mu.Unlock()
 	target := channel.Target{ChatID: msg.Chat.ID, ThreadID: msg.Chat.ThreadID}
 	cmd, isCommand := channel.ParseCommand(msg.Text)
 	if isCommand && cmd.Target != "" && ch.Account != nil && ch.Account.Username != "" && !strings.EqualFold(cmd.Target, ch.Account.Username) {
@@ -966,8 +999,20 @@ func (m *channelManager) onInbound(lc *liveChannel, msg channel.InboundMessage) 
 	// The answer to a question the running turn asked: it cannot wait in the queue behind
 	// that turn.
 	if command == nil && mayTalk(ch.Access, msg) && m.prompts.hasQuestion(key) {
-		if m.prompts.answerText(key, msg.Sender, agentText(ch, msg, false)) {
+		switch {
+		// A-241: a file sent as the answer is fetched and saved first; the answer names its path.
+		case len(msg.Attachments) > 0:
+			if m.prompts.mayAnswer(key, msg.Sender) {
+				m.goTracked(func() { m.answerWithFiles(lc, ch, msg, target, key) })
+				return
+			}
+		case jsstr.Trim(msg.Text) == "" && msg.Unsupported != "" && m.prompts.mayAnswer(key, msg.Sender):
+			m.goTracked(func() { m.reply(m.d.lifetime, lc, target, unsupportedText(msg.Unsupported)) })
 			return
+		default:
+			if m.prompts.answerText(key, msg.Sender, agentText(ch, msg, false)) {
+				return
+			}
 		}
 	}
 	if command != nil && slices.Contains(immediateCommands, command.Name) {
@@ -1088,8 +1133,17 @@ func (m *channelManager) handleInbound(lc *liveChannel, ch channel.Channel, msg 
 			return
 		}
 	}
-	if jsstr.Trim(msg.Text) == "" {
-		m.reply(ctx, lc, target, "I can only read text messages for now.")
+	// A-241: files are handed over in runTurn; media it cannot pass on is named to the user.
+	hasFiles := len(msg.Attachments) > 0
+	if msg.Unsupported != "" && !hasFiles {
+		m.reply(ctx, lc, target, unsupportedText(msg.Unsupported))
+		if jsstr.Trim(msg.Text) == "" {
+			return
+		}
+	}
+	if jsstr.Trim(msg.Text) == "" && !hasFiles {
+		// Update (A-241): files are read too, so the reply names them.
+		m.reply(ctx, lc, target, "I can read text messages, documents and photos.")
 		return
 	}
 	// handleInbound runs in the chat's queue here, so the turn runs in arrival order.
@@ -1161,7 +1215,7 @@ func (m *channelManager) runTurn(channelID string, msg channel.InboundMessage, t
 	}
 	turnCtx, cancel := context.WithCancel(context.WithValue(m.d.lifetime, channelTurnKey{}, m))
 	defer cancel()
-	run := &chatRun{cancel: cancel}
+	run := &chatRun{cancel: cancel, ctx: turnCtx}
 	m.mu.Lock()
 	m.chatRuns[key] = run
 	m.mu.Unlock()
@@ -1183,7 +1237,23 @@ func (m *channelManager) runTurn(channelID string, msg channel.InboundMessage, t
 	if prompt != nil {
 		tc.Text, tc.ReadOnly = prompt.text, prompt.readOnly
 	}
-	result, err := m.callRunner(turnCtx, tc)
+	// A-241: the message's files - fetched only now, after the sender passed the access check.
+	var result channel.TurnResult
+	if prompt == nil && len(msg.Attachments) > 0 {
+		received := receiveFiles(turnCtx, lc.adapter, msg.Attachments, sessionID, m.d.files, true)
+		if !received.ok {
+			err = errFilesRefused
+			if len(received.problems) > 0 && turnCtx.Err() == nil {
+				m.reply(m.d.lifetime, lc, target, problemsText(received.problems, len(msg.Attachments)))
+			}
+		} else {
+			tc.Files, tc.Attachments = received.files, received.attachments
+			tc.Text = withNote(tc.Text, filesNote(received.files))
+		}
+	}
+	if err == nil {
+		result, err = m.callRunner(turnCtx, tc)
+	}
 	stopTyping()
 	m.mu.Lock()
 	if m.chatRuns[key] == run {
@@ -1195,6 +1265,10 @@ func (m *channelManager) runTurn(channelID string, msg channel.InboundMessage, t
 	m.mu.Unlock()
 	m.prompts.cancelChat(key, "the turn ended before anyone answered")
 	aborted := turnCtx.Err() != nil
+	if errors.Is(err, errFilesRefused) {
+		view.abandon()
+		return
+	}
 	if err != nil {
 		view.abandon()
 		if !aborted {
@@ -1225,6 +1299,44 @@ func (m *channelManager) runTurn(channelID string, msg channel.InboundMessage, t
 	events.Emit(m.d.bus, events.ChannelMessageSent, sessionID, events.ChannelMessageSentPayload{
 		AgentID: m.d.agentID, ChannelID: channelID, Platform: ch.Platform, ChatID: msg.Chat.ID, Parts: len(refs),
 	})
+}
+
+// errFilesRefused (A-241): the message's files could not be handed over; the user was told.
+var errFilesRefused = errors.New("the files were not handed over")
+
+// answerWithFiles (A-241) takes files sent while the chat's turn waits for an answer to its
+// question: saved in the turn's session (images as files too: an answer is text), then the
+// answer names them.
+func (m *channelManager) answerWithFiles(lc *liveChannel, ch channel.Channel, msg channel.InboundMessage, target channel.Target, key string) {
+	m.mu.Lock()
+	sessionID := ""
+	for sid, chat := range m.activeTurns {
+		if chat.key == key {
+			sessionID = sid
+			break
+		}
+	}
+	run := m.chatRuns[key]
+	m.mu.Unlock()
+	if sessionID == "" || run == nil {
+		return
+	}
+	// The running turn's context: a /stop or the channel stopping ends the download too.
+	ctx, cancel := context.WithCancel(m.d.lifetime)
+	defer cancel()
+	stop := context.AfterFunc(run.ctx, cancel)
+	defer stop()
+	received := receiveFiles(ctx, lc.adapter, msg.Attachments, sessionID, m.d.files, false)
+	if !received.ok {
+		if len(received.problems) > 0 && ctx.Err() == nil {
+			m.reply(m.d.lifetime, lc, target, problemsText(received.problems, len(msg.Attachments)))
+		}
+		return
+	}
+	answer := withNote(agentText(ch, msg, false), filesNote(received.files))
+	if !m.prompts.answerText(key, msg.Sender, answer) {
+		m.reply(m.d.lifetime, lc, target, "The question was closed before your file arrived. It is saved in the agent's workspace: mention it in your next message.")
+	}
 }
 
 // turnFailed reports a failed turn: logged, emitted and told in the chat.
@@ -2120,6 +2232,8 @@ func (m *channelManager) abortChatsLocked(channelID string) {
 			run.cancel()
 		}
 	}
+	// A-241: albums still arriving in its chats.
+	m.albums.cancelPrefix(channelID + "\x00")
 }
 
 // isDuplicateLocked records key and reports whether it was seen before. The caller

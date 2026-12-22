@@ -253,6 +253,24 @@ func New(ctx context.Context, deps Deps, p profile.AgentProfile, opts ...Option)
 		},
 		// A-136: every other command runs through the agent's command manager (built below).
 		commands: func() command.Commands { return a.commands },
+		// A-241: files sent in a chat go to the chat session's workspace (its runner folder or
+		// sandbox folders included), images to a model that can see them.
+		files: channelFilesDeps{
+			saveFile: func(ctx context.Context, sessionID, name string, data []byte) (string, error) {
+				env, err := a.SessionSandbox(ctx, sessionID)
+				if err != nil {
+					return "", err
+				}
+				return SaveChannelFile(ctx, env, name, data, ChannelFilesDir)
+			},
+			imagesFor: func(ctx context.Context, sessionID string) int {
+				var session *kernel.Session
+				if deps.PersistenceHub.Sessions != nil {
+					session, _ = deps.PersistenceHub.Sessions.Get(ctx, sessionID)
+				}
+				return a.imagesFor(ctx, session)
+			},
+		},
 		lifetime: lifetime, //nolint:contextcheck // the lifetime derives from Background on purpose (10-SECURITY UF-3)
 		logger:   deps.Logger,
 	})
@@ -1487,6 +1505,19 @@ func (a *Agent) StartMcp(ctx context.Context) error { return a.mcp.start(ctx) }
 // "failed" in its State. Idempotent; after Dispose it does nothing.
 func (a *Agent) StartChannels(ctx context.Context) error { return a.channels.start(ctx) }
 
+// imagesFor (A-241) is how many images one message of the session may carry to its model:
+// the agent's LoopConfig.MaxImagesPerMessage, or 0 when the model is known not to see images.
+func (a *Agent) imagesFor(ctx context.Context, session *kernel.Session) int {
+	var opts llmhub.ModelOptions
+	if session != nil {
+		opts = a.mergeSessionModel(*session, llmhub.ModelOptions{})
+	}
+	if !a.models.AcceptsImages(ctx, opts) {
+		return 0
+	}
+	return profile.ResolveLoopConfig(a.Profile().LoopConfig).MaxImagesPerMessage
+}
+
 // runChannelTurn is the default channel runner, used when the host set none: one turn in
 // the chat's session.
 // -> Phase 2: streamed (ChatStream + channel.TurnFromStream), so the chat shows the reply
@@ -1497,6 +1528,10 @@ func (a *Agent) runChannelTurn(ctx context.Context, tc channel.TurnContext) (cha
 	// A-136: readOnly - a /review sent from the chat.
 	if tc.ReadOnly {
 		opts = append(opts, WithChatReadOnly())
+	}
+	// A-241: images sent in the chat, for a model that sees them.
+	if len(tc.Attachments) > 0 {
+		opts = append(opts, WithChatAttachments(tc.Attachments...))
 	}
 	out, err := channel.TurnFromStream(a.ChatStream(ctx, tc.Text, opts...), tc.OnChunk)
 	if err != nil {
