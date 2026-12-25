@@ -152,6 +152,8 @@ func (l *Loop) assembleModelInput(ctx context.Context, r *runState, overrides ll
 	if options.PromptCacheKey == "" {
 		options.PromptCacheKey = r.sessionID
 	}
+	// A-248: marks the loop's own calls, so a provider can keep state per session.
+	options.SessionID = r.sessionID
 
 	in := modelInput{messages: messages, toolDefs: toolDefs, options: options, sections: sections}
 	// Computed once per iteration, only when the run is traced: tracing must never

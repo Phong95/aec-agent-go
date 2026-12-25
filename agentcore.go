@@ -1105,7 +1105,7 @@ func (c *AgentCore) Initialize(ctx context.Context) error {
 // this timeout, so one that hangs cannot hang Dispose for ever.
 const disposeStepTimeout = 30 * time.Second
 
-// Dispose stops the core: every agent, then the sandbox hub (which stops the shared
+// Dispose stops the core: every agent, then the model providers, then the sandbox hub (which stops the shared
 // sandbox and keeps its files for the next start), then the persistence hub. A step
 // that fails does not stop the ones after it: the errors are joined with errors.Join.
 //
@@ -1136,6 +1136,15 @@ func (c *AgentCore) Dispose(ctx context.Context) error {
 		}
 	})
 	if err := runAll(ctx, []func(context.Context) error{
+		// A-248: after the agents, which may still finish a call. claude-agent ends its
+		// programs here.
+		detachedStep(func(ctx context.Context) error {
+			var errs []error
+			for _, p := range c.LLMHub().List() {
+				errs = append(errs, kernel.Dispose(ctx, p))
+			}
+			return errors.Join(errs...)
+		}),
 		detachedStep(c.sandboxes.Dispose),
 		detachedStep(func(ctx context.Context) error { return kernel.Dispose(ctx, c.PersistenceHub()) }),
 	}); err != nil {

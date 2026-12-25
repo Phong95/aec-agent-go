@@ -112,6 +112,11 @@ type ModelOptions struct {
 	// and no prompt cache key. Nil or true = on (PromptCachingOn). Per agent through
 	// profile.InferenceConfig.PromptCaching.
 	PromptCaching *bool `json:"promptCaching,omitempty"`
+	// SessionID (A-248) is the session this call belongs to. The agent loop sets it on its
+	// own calls, and only on those: a call without it is a side call (a title, a summary).
+	// The claude-agent provider keeps a claude program per session; the other providers
+	// ignore it, and it is never sent to a model, traced or persisted.
+	SessionID string `json:"-"`
 }
 
 // ModelAcceptsImages (A-165) says whether a listed model takes images: accepts is true when

@@ -7,6 +7,9 @@
 // The root aec package never imports it, so a consumer that does not need a vendor
 // SDK never links one. It is the one deliberate blank-import package of the module
 // and holds nothing but those imports.
+//
+// It leaves claudeagent out (A-244): that provider starts a program on the host, so a host
+// that wants it imports it itself.
 package all
 
 import (

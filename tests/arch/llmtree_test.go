@@ -69,6 +69,11 @@ func llmTreeImports(file string, src []byte) (hits []string, checked bool, err e
 	if !strings.HasPrefix(file, "components/llmhub/") {
 		return nil, false, nil
 	}
+	// A-246: starts the user's claude program, which holds the login itself. It passes a
+	// fixed list of variables on and leaves the ANTHROPIC_* keys out (environment_test.go).
+	if file == claudeProcessFile {
+		return nil, true, nil
+	}
 	forbidden := llmEnvImports
 	if !strings.Contains(strings.TrimPrefix(file, "components/llmhub/"), "/") {
 		forbidden = map[string]bool{}
@@ -81,6 +86,22 @@ func llmTreeImports(file string, src []byte) (hits []string, checked bool, err e
 	}
 	hits, err = forbiddenImports(file, src, forbidden)
 	return hits, true, err
+}
+
+// TestClaudeAgentIsOptIn (A-244) fails when SDK code imports the claude-agent provider: it
+// starts a host process, so only a host may turn it on.
+func TestClaudeAgentIsOptIn(t *testing.T) {
+	const pkg = "github.com/Phong95/aec-agent-go/components/llmhub/providers/claudeagent"
+	for _, file := range goFiles(t) {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hits, err := forbiddenImports(file, src, map[string]bool{pkg: true})
+		if err != nil || len(hits) != 0 {
+			t.Errorf("%s: %v %v", file, hits, err)
+		}
+	}
 }
 
 // TestLLMTreeHasNoHostOrEnvAccess fails when a non-test file under llm/ imports

@@ -62,7 +62,12 @@ func osStartProcessCalls(filename string, src []byte) ([]string, error) {
 // backends that may start a process: the opt-in MCP stdio transport (A-208), whose job
 // is to start the MCP server a host registered as a child process. Nothing in the SDK
 // imports it; a host that allows stdio MCP servers registers it on the McpHub.
-var processExecExempt = []string{"components/mcphub/stdio/"}
+// A-246: and the one file of the opt-in claude-agent provider that starts the user's own
+// claude program. Nothing in the SDK imports that package either (TestClaudeAgentIsOptIn).
+var processExecExempt = []string{"components/mcphub/stdio/", claudeProcessFile}
+
+// claudeProcessFile is the only file of the claude-agent provider that touches the host.
+const claudeProcessFile = "components/llmhub/providers/claudeagent/process.go"
 
 // processExecImports reports an os/exec, syscall or plugin import, and a use of
 // os.StartProcess, in src, unless the file belongs to one of the two sandbox

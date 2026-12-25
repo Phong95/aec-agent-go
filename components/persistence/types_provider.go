@@ -29,6 +29,9 @@ const (
 	ProviderOpenAISubscription ProviderType = "openai-subscription"
 	ProviderGemini             ProviderType = "gemini"
 	ProviderOpenRouter         ProviderType = "openrouter"
+	// ProviderClaudeAgent (A-250) is the user's Claude plan through their own Claude Code
+	// login. Its record holds no credential.
+	ProviderClaudeAgent ProviderType = "claude-agent"
 )
 
 // ProviderRecord is a stored provider configuration.

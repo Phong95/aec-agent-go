@@ -739,3 +739,30 @@ func MapGeminiModel(raw json.RawMessage, provider string) ModelInfo {
 		Raw: rawOrNil(raw),
 	}
 }
+
+// MapClaudeAgentModel (A-246) maps a model of the user's Claude Code login, as claude lists
+// it. The ID is the name claude takes ("opus", "claude-opus-5-5"); the context window is
+// asked for separately.
+func MapClaudeAgentModel(raw json.RawMessage, contextWindowTokens *int, provider string) ModelInfo {
+	obj := decodeObject(raw)
+	efforts, _ := stringArray(obj["supportedEffortLevels"])
+	if len(efforts) == 0 {
+		efforts = nil
+	}
+	return ModelInfo{
+		ModelRecord: ModelRecord{
+			ID:                  stringOf(obj["value"]),
+			Provider:            provider,
+			DisplayName:         stringOf(obj["displayName"]),
+			Description:         stringOf(obj["description"]),
+			OwnedBy:             "anthropic",
+			ContextWindowTokens: contextWindowTokens,
+			ReasoningEfforts:    efforts,
+			// Every Claude model Claude Code offers takes images and tools.
+			Capabilities: &ModelCapabilities{
+				Vision: boolPtr(true), ToolCalling: boolPtr(true), Streaming: boolPtr(true), Reasoning: boolPtr(efforts != nil),
+			},
+		},
+		Raw: rawOrNil(raw),
+	}
+}

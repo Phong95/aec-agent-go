@@ -58,6 +58,10 @@ type ProviderConfig struct {
 	// X-Title; the other providers ignore them.
 	AppURL   string `json:"appUrl,omitempty"`
 	AppTitle string `json:"appTitle,omitempty"`
+	// ClaudePath (A-246) is the path of the user's claude program, for the claude-agent
+	// provider; empty = found on PATH or in the usual install folders. The other providers
+	// ignore it.
+	ClaudePath string `json:"claudePath,omitempty"`
 	// AWS Bedrock credentials
 	SecretKey string `json:"secretKey,omitempty"`
 	Region    string `json:"region,omitempty"`
@@ -108,6 +112,7 @@ func (c ProviderConfig) attrs() []slog.Attr {
 	}
 	plain("appUrl", c.AppURL)
 	plain("appTitle", c.AppTitle)
+	plain("claudePath", c.ClaudePath)
 	secret("secretKey", c.SecretKey)
 	plain("region", c.Region)
 	plain("authType", string(c.AuthType))
